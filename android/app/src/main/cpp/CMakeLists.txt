@@ -10,7 +10,10 @@ set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 # celulares fortes (ARMv8.2+): produto escalar e meia precisao aceleram muito o Whisper
-set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+message(STATUS "ABI: ${ANDROID_ABI}")
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+endif()
 add_subdirectory(${WHISPER_DIR} whisper-build)
 
 add_library(luislegendas SHARED whisper_jni.cpp)

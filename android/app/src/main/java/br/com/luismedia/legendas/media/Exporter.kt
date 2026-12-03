@@ -16,6 +16,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -88,7 +89,7 @@ class Exporter(private val context: Context) {
             Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
         else Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
         val overlay = CaptionOverlay(renderer, project.captions, project.style, project.keywords)
-        val effects = Effects(listOf(), listOf(presentation, OverlayEffect(ImmutableList.of(overlay))))
+        val effects = Effects(listOf(), listOf(presentation, OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))))
         val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(project.videoUri))).setEffects(effects).build()
         val composition = Composition.Builder(EditedMediaItemSequence(item))
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
