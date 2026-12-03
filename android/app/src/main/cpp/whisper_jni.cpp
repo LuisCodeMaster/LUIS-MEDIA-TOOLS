@@ -13,7 +13,21 @@ struct Progress {
     JNIEnv *env;
     jobject listener;
     jmethodID onProgress;
+    jmethodID onSegment;
 };
+
+// Cada palavra reconhecida vai na hora para a tela (bytes UTF-8: o texto pode ter acento quebrado).
+static void on_new_segment(struct whisper_context *ctx, struct whisper_state *, int n_new, void *user) {
+    auto *p = static_cast<Progress *>(user);
+    if (!p || !p->listener || !p->onSegment) return;
+    const int n = whisper_full_n_segments(ctx);
+    std::string text;
+    for (int i = n - n_new; i < n; ++i) text += whisper_full_get_segment_text(ctx, i);
+    jbyteArray arr = p->env->NewByteArray((jsize) text.size());
+    p->env->SetByteArrayRegion(arr, 0, (jsize) text.size(), reinterpret_cast<const jbyte *>(text.data()));
+    p->env->CallVoidMethod(p->listener, p->onSegment, (jint) n, arr);
+    p->env->DeleteLocalRef(arr);
+}
 
 static void on_progress(struct whisper_context *, struct whisper_state *, int progress, void *user) {
     auto *p = static_cast<Progress *>(user);
@@ -67,15 +81,22 @@ Java_br_com_luismedia_legendas_ai_WhisperLib_transcribe(JNIEnv *env, jobject, jl
     wp.print_special = false;
     wp.print_timestamps = false;
     wp.suppress_blank = true;
-    wp.greedy.best_of = 2;
+    wp.greedy.best_of = 1;
+    // sem "tentar de novo com mais criatividade": em audio dificil isso multiplicava o tempo
+    // (ate 6 decodificacoes do mesmo trecho) e parecia travado no celular
+    wp.temperature = 0.0f;
+    wp.temperature_inc = 0.0f;
     if (initial && initial[0]) wp.initial_prompt = initial;
 
-    Progress prog{env, listener, nullptr};
+    Progress prog{env, listener, nullptr, nullptr};
     if (listener) {
         jclass cls = env->GetObjectClass(listener);
         prog.onProgress = env->GetMethodID(cls, "onProgress", "(I)V");
+        prog.onSegment = env->GetMethodID(cls, "onSegment", "(I[B)V");
         wp.progress_callback = on_progress;
         wp.progress_callback_user_data = &prog;
+        wp.new_segment_callback = on_new_segment;
+        wp.new_segment_callback_user_data = &prog;
     }
     wp.abort_callback = on_abort;
     wp.abort_callback_user_data = nullptr;
