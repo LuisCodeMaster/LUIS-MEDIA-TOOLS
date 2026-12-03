@@ -1,0 +1,114 @@
+// Ponte Kotlin <-> whisper.cpp. Transcreve com tempo por palavra (max_len=1 + split_on_word).
+#include <jni.h>
+#include <atomic>
+#include <string>
+#include <android/log.h>
+#include "whisper.h"
+
+#define TAG "LuisWhisper"
+
+static std::atomic<bool> g_abort{false};
+
+struct Progress {
+    JNIEnv *env;
+    jobject listener;
+    jmethodID onProgress;
+};
+
+static void on_progress(struct whisper_context *, struct whisper_state *, int progress, void *user) {
+    auto *p = static_cast<Progress *>(user);
+    if (p && p->listener) p->env->CallVoidMethod(p->listener, p->onProgress, (jint) progress);
+}
+
+static bool on_abort(void *) { return g_abort.load(); }
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_init(JNIEnv *env, jobject, jstring path) {
+    const char *p = env->GetStringUTFChars(path, nullptr);
+    whisper_context_params cp = whisper_context_default_params();
+    cp.use_gpu = false;
+    whisper_context *ctx = whisper_init_from_file_with_params(p, cp);
+    env->ReleaseStringUTFChars(path, p);
+    if (!ctx) __android_log_print(ANDROID_LOG_ERROR, TAG, "falha ao carregar o modelo");
+    return reinterpret_cast<jlong>(ctx);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_free(JNIEnv *, jobject, jlong ctx) {
+    if (ctx) whisper_free(reinterpret_cast<whisper_context *>(ctx));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_cancel(JNIEnv *, jobject) { g_abort.store(true); }
+
+// Devolve UTF-8 em bytes: "t0\tt1\ttexto\n" por palavra (tempos em centesimos de segundo).
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_transcribe(JNIEnv *env, jobject, jlong ctxPtr, jfloatArray samples,
+                                                       jstring lang, jstring prompt, jint threads,
+                                                       jobject listener) {
+    auto *ctx = reinterpret_cast<whisper_context *>(ctxPtr);
+    if (!ctx) return nullptr;
+    g_abort.store(false);
+
+    const char *language = env->GetStringUTFChars(lang, nullptr);
+    const char *initial = prompt ? env->GetStringUTFChars(prompt, nullptr) : nullptr;
+
+    whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    wp.n_threads = threads;
+    wp.language = language;
+    wp.translate = false;
+    wp.no_context = true;
+    wp.single_segment = false;
+    wp.token_timestamps = true;
+    wp.max_len = 1;
+    wp.split_on_word = true;
+    wp.print_progress = false;
+    wp.print_realtime = false;
+    wp.print_special = false;
+    wp.print_timestamps = false;
+    wp.suppress_blank = true;
+    wp.greedy.best_of = 2;
+    if (initial && initial[0]) wp.initial_prompt = initial;
+
+    Progress prog{env, listener, nullptr};
+    if (listener) {
+        jclass cls = env->GetObjectClass(listener);
+        prog.onProgress = env->GetMethodID(cls, "onProgress", "(I)V");
+        wp.progress_callback = on_progress;
+        wp.progress_callback_user_data = &prog;
+    }
+    wp.abort_callback = on_abort;
+    wp.abort_callback_user_data = nullptr;
+
+    jsize n = env->GetArrayLength(samples);
+    jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    int rc = whisper_full(ctx, wp, data, n);
+    env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
+    env->ReleaseStringUTFChars(lang, language);
+    if (initial) env->ReleaseStringUTFChars(prompt, initial);
+    if (rc != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "whisper_full falhou: %d", rc);
+        return nullptr;
+    }
+
+    std::string out;
+    const int segs = whisper_full_n_segments(ctx);
+    for (int i = 0; i < segs; ++i) {
+        std::string text = whisper_full_get_segment_text(ctx, i);
+        for (char &c : text) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        out += std::to_string(whisper_full_get_segment_t0(ctx, i));
+        out += '\t';
+        out += std::to_string(whisper_full_get_segment_t1(ctx, i));
+        out += '\t';
+        out += text;
+        out += '\n';
+    }
+    jbyteArray arr = env->NewByteArray((jsize) out.size());
+    env->SetByteArrayRegion(arr, 0, (jsize) out.size(), reinterpret_cast<const jbyte *>(out.data()));
+    return arr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_systemInfo(JNIEnv *env, jobject) {
+    return env->NewStringUTF(whisper_print_system_info());
+}
