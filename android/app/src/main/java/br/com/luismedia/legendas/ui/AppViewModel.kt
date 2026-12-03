@@ -206,7 +206,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val p = _project.value ?: return
         val ex = Exporter(ctx).also { exporter = it }
         _export.value = ExportState.Running(0f)
-        ex.start(p, renderer,
+        // desenhista proprio: a exportacao roda em outra thread enquanto a previa continua desenhando
+        ex.start(p, CaptionRenderer(ctx.assets),
             onProgress = { _export.value = ExportState.Running(it) },
             onDone = { _export.value = ExportState.Done(it) },
             onError = { _export.value = ExportState.Failed(it) })

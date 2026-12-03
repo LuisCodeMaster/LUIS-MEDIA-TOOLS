@@ -68,6 +68,16 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "../dist/LUIS-Legendas-$VER.apk"
           ls -la ../dist
 
+      - name: Conferir a IA compilada para celular forte
+        run: |
+          VER="${{ github.event.inputs.versao || '0.1.0' }}"
+          unzip -o -q "dist/LUIS-Legendas-$VER.apk" 'lib/arm64-v8a/*' -d apk
+          ls -la apk/lib/arm64-v8a
+          OBJ="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          SDOT=$("$OBJ" -d apk/lib/arm64-v8a/libluislegendas.so | grep -c -E '\bsdot\b' || true)
+          echo "instrucoes sdot (produto escalar): $SDOT"
+          test "$SDOT" -gt 0
+
       - uses: actions/upload-artifact@v4
         with:
           name: LUIS-Legendas-apk
