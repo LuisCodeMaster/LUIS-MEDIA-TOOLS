@@ -77,7 +77,7 @@ class CoreTest {
 
     @Test
     fun emojiPlanRespectsGap() {
-        val caps = listOf(Caption(0.0, 1.0, "ganhar dinheiro"), Caption(1.2, 2.0, "mais dinheiro"),
+        val caps = listOf(Caption(0.0, 1.0, "muito dinheiro"), Caption(1.2, 2.0, "mais dinheiro"),
             Caption(5.0, 6.0, "tenho uma ideia"))
         assertEquals(mapOf(0 to "1f4b0", 2 to "1f4a1"), Emoji.plan(caps))
         assertEquals("funcoes", normWord("Funções!"))
