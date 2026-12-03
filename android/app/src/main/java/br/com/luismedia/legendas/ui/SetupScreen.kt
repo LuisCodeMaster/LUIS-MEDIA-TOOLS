@@ -143,7 +143,11 @@ fun ProcessingScreen(vm: AppViewModel) {
         }
         Text("${(proc.progress * 100).toInt()}%", fontSize = 44.sp, fontWeight = FontWeight.ExtraBold, color = Accent)
         Spacer(Modifier.height(6.dp))
-        Text(proc.stage, fontSize = 16.sp)
+        Text(proc.stage, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+        if (proc.detail.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(proc.detail, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.height(18.dp))
         androidx.compose.material3.LinearProgressIndicator(progress = { proc.progress },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
