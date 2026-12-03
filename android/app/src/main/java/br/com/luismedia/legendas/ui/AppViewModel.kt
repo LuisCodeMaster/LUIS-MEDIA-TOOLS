@@ -149,7 +149,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _export.value = ExportState.Idle
                 _screen.value = Screen.Editor
             } catch (e: Throwable) {
-                if (!cancelled) _processing.value = Processing(error = e.message ?: e.javaClass.simpleName)
+                if (!cancelled) {
+                    val d = Transcriber.diag
+                    _processing.value = Processing(error = (e.message ?: e.javaClass.simpleName) +
+                        if (d.isNotEmpty() && d !in (e.message ?: "")) "\n\nDiagnóstico: $d" else "")
+                }
             }
         }
     }

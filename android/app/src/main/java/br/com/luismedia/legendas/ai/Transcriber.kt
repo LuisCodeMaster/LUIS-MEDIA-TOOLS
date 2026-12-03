@@ -32,6 +32,15 @@ object Transcriber {
         onStatus(Status("Lendo o áudio do vídeo", 0f))
         val pcm = AudioDecoder.decode(context, uri) { onStatus(Status("Lendo o áudio do vídeo", it * 0.1f)) }
         require(pcm.isNotEmpty()) { "Não encontrei áudio neste vídeo." }
+        var peak = 0f
+        var bad = 0
+        for (v in pcm) {
+            if (v.isNaN()) bad++ else peak = maxOf(peak, kotlin.math.abs(v))
+        }
+        Log.i(TAG, "audio ${"%.1f".format(pcm.size / RATE.toDouble())} s, pico ${"%.3f".format(peak)}, NaN $bad")
+        require(bad == 0) { "O áudio deste vídeo veio corrompido na leitura (formato não suportado)." }
+        require(peak > 0.002f) { "O áudio deste vídeo está mudo." }
+        diag = "áudio ${"%.1f".format(pcm.size / RATE.toDouble())} s · pico ${"%.2f".format(peak)}"
         val env = Sync.envelope(pcm)
         val chunks = plan(env, pcm.size)
 
@@ -39,7 +48,10 @@ object Transcriber {
         val ctx = WhisperLib.init(model.absolutePath)
         require(ctx != 0L) { "Não consegui abrir o modelo de IA. Apague o app e instale de novo, ou escolha outra precisão." }
         val threads = CpuInfo.fastCores()
-        Log.i(TAG, "threads=$threads ${runCatching { WhisperLib.systemInfo() }.getOrDefault("")}")
+        val sys = runCatching { WhisperLib.systemInfo() }.getOrDefault("")
+        Log.i(TAG, "threads=$threads $sys")
+        diag += " · $threads núcleos" + (if ("DOTPROD = 1" in sys) " · DOTPROD" else "") +
+            (if ("NEON = 1" in sys) " · NEON" else "")
         try {
             val words = ArrayList<Word>()
             val started = System.nanoTime()
@@ -53,8 +65,11 @@ object Transcriber {
                     "Trecho ${i + 1} de ${chunks.size}" + if (eta > 0) " · falta ${fmtEta(eta)}" else ""))
                 if (silent(env, c)) continue
                 val prompt = words.takeLast(20).joinToString(" ") { it.text.trim() }.ifBlank { null }
-                val bytes = WhisperLib.transcribe(ctx, pcm.copyOfRange(c.first, c.last + 1), language, prompt,
-                    threads, null) ?: if (cancelled) error("Cancelado.") else continue
+                val label = "Trecho ${i + 1} de ${chunks.size}"
+                val base = 0.12f + 0.86f * done.toFloat()
+                val bytes = transcribeChunk(ctx, pcm.copyOfRange(c.first, c.last + 1), language, prompt, threads) { live ->
+                    onStatus(Status("Transcrevendo", base, "$label · $live"))
+                } ?: if (cancelled) error("Cancelado.") else continue
                 val offset = c.first / RATE.toDouble()
                 parse(String(bytes, Charsets.UTF_8)).forEach {
                     words += it.copy(start = it.start + offset, end = it.end + offset)
@@ -66,6 +81,54 @@ object Transcriber {
             return Result(Sync.snapWords(words, env), env)
         } finally {
             WhisperLib.free(ctx)
+        }
+    }
+
+    /** Texto curto com o que foi lido (aparece na tela de erro para diagnostico). */
+    @Volatile
+    var diag = ""
+
+    private const val CHUNK_TIMEOUT_S = 240.0
+
+    /**
+     * Um trecho, com o andamento ao vivo: segundos passando e as palavras reconhecidas.
+     * Se passar de [CHUNK_TIMEOUT_S] para um trecho de 30 s, algo esta errado: para e avisa.
+     */
+    private fun transcribeChunk(
+        ctx: Long, pcm: FloatArray, language: String, prompt: String?, threads: Int, onLive: (String) -> Unit,
+    ): ByteArray? {
+        val t0 = System.nanoTime()
+        var count = 0
+        var last = ""
+        var timedOut = false
+        val ticker = Thread {
+            try {
+                while (true) {
+                    Thread.sleep(500)
+                    val secs = (System.nanoTime() - t0) / 1e9
+                    onLive(if (count == 0) "ouvindo… ${secs.toInt()} s" else "$count palavras · “${last.trim()}” · ${secs.toInt()} s")
+                    if (secs > CHUNK_TIMEOUT_S) {
+                        timedOut = true
+                        runCatching { WhisperLib.cancel() }
+                        return@Thread
+                    }
+                }
+            } catch (_: InterruptedException) {
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val out = WhisperLib.transcribe(ctx, pcm, language, prompt, threads, object : WhisperLib.ProgressListener {
+                override fun onProgress(percent: Int) {}
+                override fun onSegment(n: Int, text: ByteArray) {
+                    last = String(text, Charsets.UTF_8)
+                    count = n
+                }
+            })
+            if (timedOut) error("A IA passou de ${CHUNK_TIMEOUT_S.toInt() / 60} minutos num trecho de 30 s e foi parada. " +
+                "Tente a precisão “Rápido” e me mande esta tela. ($diag)")
+            return out
+        } finally {
+            ticker.interrupt()
         }
     }
 

@@ -6,8 +6,10 @@ object WhisperLib {
         System.loadLibrary("luislegendas")
     }
 
-    fun interface ProgressListener {
+    interface ProgressListener {
         fun onProgress(percent: Int)
+        /** [count] palavras ja reconhecidas no trecho; [text] = as novas, em UTF-8. */
+        fun onSegment(count: Int, text: ByteArray)
     }
 
     external fun init(modelPath: String): Long
