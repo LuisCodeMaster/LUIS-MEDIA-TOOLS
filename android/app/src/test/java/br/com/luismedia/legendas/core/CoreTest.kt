@@ -121,4 +121,22 @@ class CoreTest {
         assertEquals(0.35, w[1].start, 1e-9)
         assertFalse(w.any { it.text.startsWith("[") })
     }
+
+    @Test
+    fun chunksCutAtQuietestPoint() {
+        val rate = 16000
+        val n = rate * 70
+        val env = FloatArray(n / 320) { 0.5f }
+        for (i in 1250 until 1265) env[i] = 0f   // pausa em 25 s
+        val chunks = Transcriber.plan(env, n)
+        assertEquals(25.0, chunks[0].last / rate.toDouble(), 0.2)
+        assertEquals(n - 1, chunks.last().last)
+        chunks.zipWithNext().forEach { (a, b) -> assertEquals(a.last + 1, b.first) }
+        assertTrue(chunks.all { it.last - it.first <= 29.5 * rate })
+    }
+
+    @Test
+    fun dropsWhisperHallucinationOnSilence() {
+        assertTrue(Transcriber.parse("0\t50\t Legendas\n50\t90\t pela\n90\t100\t comunidade\n100\t150\t Amara.org\n").isEmpty())
+    }
 }

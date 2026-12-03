@@ -9,7 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import br.com.luismedia.legendas.ai.ModelManager
 import br.com.luismedia.legendas.ai.Transcriber
-import br.com.luismedia.legendas.ai.WhisperLib
 import br.com.luismedia.legendas.core.CaptionStyle
 import br.com.luismedia.legendas.core.Editing
 import br.com.luismedia.legendas.core.Project
@@ -26,7 +25,8 @@ import java.util.UUID
 
 enum class Screen { Home, Setup, Processing, Editor }
 
-data class Processing(val stage: String = "", val progress: Float = 0f, val error: String? = null)
+data class Processing(val stage: String = "", val progress: Float = 0f, val error: String? = null,
+                      val detail: String = "")
 
 sealed interface ExportState {
     data object Idle : ExportState
@@ -137,8 +137,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (cancelled) return@launch
                 val res = withContext(Dispatchers.Default) {
-                    Transcriber.run(ctx, Uri.parse(draft.videoUri), ModelManager.file(ctx, model), draft.language) { s, p ->
-                        _processing.value = Processing(s, p)
+                    Transcriber.run(ctx, Uri.parse(draft.videoUri), ModelManager.file(ctx, model), draft.language) { st ->
+                        _processing.value = Processing(st.stage, st.progress, detail = st.detail)
                     }
                 }
                 if (cancelled) return@launch
@@ -156,7 +156,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelProcessing() {
         cancelled = true
-        runCatching { WhisperLib.cancel() }
+        Transcriber.cancel()
         job?.cancel()
         _screen.value = Screen.Setup
     }
