@@ -1,6 +1,8 @@
 // Ponte Kotlin <-> whisper.cpp. Transcreve com tempo por palavra (max_len=1 + split_on_word).
 #include <jni.h>
 #include <atomic>
+#include <deque>
+#include <mutex>
 #include <string>
 #include <android/log.h>
 #include "whisper.h"
@@ -8,6 +10,42 @@
 #define TAG "LuisWhisper"
 
 static std::atomic<bool> g_abort{false};
+
+// ---- o que a IA esta fazendo agora (lido pela tela a cada meio segundo, sem depender do resto)
+// 0 parada, 1 preparando, 2 ouvindo (codificador), 3 escrevendo, 4 terminou
+static std::atomic<int> g_stage{0};
+static std::atomic<int> g_prog{0};
+static std::atomic<int> g_segs{0};
+
+// ---- ultimas linhas do log interno do whisper.cpp/ggml
+static std::mutex g_log_mx;
+static std::deque<std::string> g_log;
+static std::string g_log_cur;
+
+static void on_log(enum ggml_log_level level, const char *text, void *) {
+    if (!text) return;
+    __android_log_print(level >= GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, TAG, "%s", text);
+    std::lock_guard<std::mutex> lk(g_log_mx);
+    for (const char *c = text; *c; ++c) {
+        if (*c == '\n') {
+            if (!g_log_cur.empty()) g_log.push_back(g_log_cur);
+            g_log_cur.clear();
+            while (g_log.size() > 40) g_log.pop_front();
+        } else if (g_log_cur.size() < 200) {
+            g_log_cur += *c;
+        }
+    }
+}
+
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *, void *) {
+    whisper_log_set(on_log, nullptr);
+    return JNI_VERSION_1_6;
+}
+
+static bool on_encoder_begin(struct whisper_context *, struct whisper_state *, void *) {
+    g_stage.store(2);
+    return !g_abort.load();
+}
 
 struct Progress {
     JNIEnv *env;
@@ -21,6 +59,8 @@ static void on_new_segment(struct whisper_context *ctx, struct whisper_state *, 
     auto *p = static_cast<Progress *>(user);
     if (!p || !p->listener || !p->onSegment) return;
     const int n = whisper_full_n_segments(ctx);
+    g_stage.store(3);
+    g_segs.store(n);
     std::string text;
     for (int i = n - n_new; i < n; ++i) text += whisper_full_get_segment_text(ctx, i);
     jbyteArray arr = p->env->NewByteArray((jsize) text.size());
@@ -30,6 +70,8 @@ static void on_new_segment(struct whisper_context *ctx, struct whisper_state *, 
 }
 
 static void on_progress(struct whisper_context *, struct whisper_state *, int progress, void *user) {
+    g_prog.store(progress);
+    if (progress > 0) g_stage.store(3);
     auto *p = static_cast<Progress *>(user);
     if (p && p->listener) p->env->CallVoidMethod(p->listener, p->onProgress, (jint) progress);
 }
@@ -100,10 +142,21 @@ Java_br_com_luismedia_legendas_ai_WhisperLib_transcribe(JNIEnv *env, jobject, jl
     }
     wp.abort_callback = on_abort;
     wp.abort_callback_user_data = nullptr;
+    wp.encoder_begin_callback = on_encoder_begin;
+    wp.encoder_begin_callback_user_data = nullptr;
+    if (!listener) {
+        wp.progress_callback = on_progress;
+        wp.progress_callback_user_data = nullptr;
+    }
 
     jsize n = env->GetArrayLength(samples);
     jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    g_prog.store(0);
+    g_segs.store(0);
+    g_stage.store(1);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "whisper_full: %d amostras, %d threads", (int) n, (int) threads);
     int rc = whisper_full(ctx, wp, data, n);
+    g_stage.store(4);
     env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
     env->ReleaseStringUTFChars(lang, language);
     if (initial) env->ReleaseStringUTFChars(prompt, initial);
@@ -127,6 +180,29 @@ Java_br_com_luismedia_legendas_ai_WhisperLib_transcribe(JNIEnv *env, jobject, jl
     jbyteArray arr = env->NewByteArray((jsize) out.size());
     env->SetByteArrayRegion(arr, 0, (jsize) out.size(), reinterpret_cast<const jbyte *>(out.data()));
     return arr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_status(JNIEnv *env, jobject) {
+    static const char *names[] = {"parada", "preparando", "ouvindo o audio", "escrevendo", "terminou"};
+    int s = g_stage.load();
+    if (s < 0 || s > 4) s = 0;
+    std::string out = names[s];
+    if (s == 3) out += " " + std::to_string(g_prog.load()) + "% (" + std::to_string(g_segs.load()) + " palavras)";
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_br_com_luismedia_legendas_ai_WhisperLib_log(JNIEnv *env, jobject) {
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(g_log_mx);
+        for (const auto &l : g_log) {
+            for (char c : l) out += (c >= 32 && c < 127) ? c : '?';
+            out += '\n';
+        }
+    }
+    return env->NewStringUTF(out.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL

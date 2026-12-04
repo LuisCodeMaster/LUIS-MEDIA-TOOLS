@@ -21,4 +21,10 @@ object WhisperLib {
     ): ByteArray?
 
     external fun systemInfo(): String
+
+    /** O que a IA esta fazendo agora (parada/preparando/ouvindo/escrevendo/terminou). */
+    external fun status(): String
+
+    /** Ultimas linhas do log interno do whisper.cpp. */
+    external fun log(): String
 }
