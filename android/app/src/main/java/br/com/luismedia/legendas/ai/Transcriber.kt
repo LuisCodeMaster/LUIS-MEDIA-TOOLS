@@ -29,6 +29,7 @@ object Transcriber {
      */
     fun run(context: Context, uri: Uri, model: File, language: String, onStatus: (Status) -> Unit): Result {
         cancelled = false
+        Trace.add("modelo ${model.name} (${model.length() / 1_000_000} MB), idioma $language")
         onStatus(Status("Lendo o áudio do vídeo", 0f))
         val pcm = AudioDecoder.decode(context, uri) { onStatus(Status("Lendo o áudio do vídeo", it * 0.1f)) }
         require(pcm.isNotEmpty()) { "Não encontrei áudio neste vídeo." }
@@ -41,15 +42,20 @@ object Transcriber {
         require(bad == 0) { "O áudio deste vídeo veio corrompido na leitura (formato não suportado)." }
         require(peak > 0.002f) { "O áudio deste vídeo está mudo." }
         diag = "áudio ${"%.1f".format(pcm.size / RATE.toDouble())} s · pico ${"%.2f".format(peak)}"
+        Trace.add("áudio lido: ${"%.1f".format(pcm.size / RATE.toDouble())} s, pico ${"%.3f".format(peak)}")
         val env = Sync.envelope(pcm)
         val chunks = plan(env, pcm.size)
 
+        Trace.add("${chunks.size} trecho(s)")
         onStatus(Status("Carregando a IA", 0.11f))
         val ctx = WhisperLib.init(model.absolutePath)
+        Trace.add(if (ctx != 0L) "IA carregada" else "IA NÃO carregou")
         require(ctx != 0L) { "Não consegui abrir o modelo de IA. Apague o app e instale de novo, ou escolha outra precisão." }
         val threads = CpuInfo.fastCores()
         val sys = runCatching { WhisperLib.systemInfo() }.getOrDefault("")
         Log.i(TAG, "threads=$threads $sys")
+        Trace.add("threads $threads · núcleos ${CpuInfo.describe()}")
+        Trace.add("cpu: ${sys.trim()}")
         diag += " · $threads núcleos" + (if ("DOTPROD = 1" in sys) " · DOTPROD" else "") +
             (if ("NEON = 1" in sys) " · NEON" else "")
         try {
@@ -63,19 +69,25 @@ object Transcriber {
                 val eta = if (done > 0.02) elapsed / done * (1 - done) else -1.0
                 onStatus(Status("Transcrevendo", 0.12f + 0.86f * done.toFloat(),
                     "Trecho ${i + 1} de ${chunks.size}" + if (eta > 0) " · falta ${fmtEta(eta)}" else ""))
-                if (silent(env, c)) continue
+                if (silent(env, c)) {
+                    Trace.add("trecho ${i + 1}: silêncio, pulado")
+                    continue
+                }
+                Trace.add("trecho ${i + 1}: ${"%.1f".format((c.last - c.first) / RATE.toDouble())} s → IA")
                 val prompt = words.takeLast(20).joinToString(" ") { it.text.trim() }.ifBlank { null }
                 val label = "Trecho ${i + 1} de ${chunks.size}"
                 val base = 0.12f + 0.86f * done.toFloat()
                 val bytes = transcribeChunk(ctx, pcm.copyOfRange(c.first, c.last + 1), language, prompt, threads) { live ->
                     onStatus(Status("Transcrevendo", base, "$label · $live"))
                 } ?: if (cancelled) error("Cancelado.") else continue
+                Trace.add("trecho ${i + 1}: pronto")
                 val offset = c.first / RATE.toDouble()
                 parse(String(bytes, Charsets.UTF_8)).forEach {
                     words += it.copy(start = it.start + offset, end = it.end + offset)
                 }
             }
             val secs = (System.nanoTime() - started) / 1e9
+            Trace.add("${words.size} palavras em ${"%.1f".format(secs)} s")
             Log.i(TAG, "audio=${"%.1f".format(total / RATE)}s em ${"%.1f".format(secs)}s, ${words.size} palavras")
             onStatus(Status("Montando as legendas", 0.99f))
             return Result(Sync.snapWords(words, env), env)
@@ -106,7 +118,8 @@ object Transcriber {
                 while (true) {
                     Thread.sleep(500)
                     val secs = (System.nanoTime() - t0) / 1e9
-                    onLive(if (count == 0) "ouvindo… ${secs.toInt()} s" else "$count palavras · “${last.trim()}” · ${secs.toInt()} s")
+                    onLive(if (count == 0) "IA ${runCatching { WhisperLib.status() }.getOrDefault("")} · ${secs.toInt()} s"
+                        else "$count palavras · “${last.trim()}” · ${secs.toInt()} s")
                     if (secs > CHUNK_TIMEOUT_S) {
                         timedOut = true
                         runCatching { WhisperLib.cancel() }
@@ -209,6 +222,14 @@ object CpuInfo {
         }
         if (freqs.isEmpty()) return (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
         val top = freqs.max()
-        return freqs.count { it >= top * 0.8 }.coerceIn(2, 8)
+        // no maximo 4: em celulares com nucleos de tamanhos diferentes, threads demais
+        // fazem os rapidos ficarem esperando os lentos
+        return freqs.count { it >= top * 0.8 }.coerceIn(2, 4)
     }
+
+    fun describe(): String = (0 until Runtime.getRuntime().availableProcessors()).joinToString(" ") { i ->
+        runCatching {
+            (File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() / 1000).toString()
+        }.getOrDefault("?")
+    } + " MHz"
 }

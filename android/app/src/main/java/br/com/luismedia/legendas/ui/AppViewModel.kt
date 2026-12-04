@@ -119,11 +119,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _project.value = _project.value?.let(f)
     }
 
+    fun appVersion(): String = runCatching {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
+    }.getOrDefault("?")
+
     // ------------------------------------------------------------------ gerar legendas
     fun generate(modelId: String) {
         val draft = _project.value ?: return
         val model = ModelManager.byId(modelId)
         cancelled = false
+        br.com.luismedia.legendas.ai.Trace.reset()
+        br.com.luismedia.legendas.ai.Trace.add("LUIS Legendas ${appVersion()} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}" +
+            " · Android ${android.os.Build.VERSION.RELEASE}" +
+            (if (android.os.Build.VERSION.SDK_INT >= 31) " · ${android.os.Build.SOC_MODEL}" else ""))
         _processing.value = Processing("Preparando", 0f)
         _screen.value = Screen.Processing
         job = viewModelScope.launch {

@@ -131,14 +131,35 @@ fun SetupScreen(vm: AppViewModel) {
 fun ProcessingScreen(vm: AppViewModel) {
     val proc by vm.processing.collectAsStateWithLifecycle()
     KeepScreenOn()
-    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally) {
+    // Relogio proprio da tela: se ele anda e o resto nao, a tela esta viva e quem parou foi a IA.
+    var tick by remember { mutableStateOf(0) }
+    var trace by remember { mutableStateOf(emptyList<String>()) }
+    var aiNow by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            trace = br.com.luismedia.legendas.ai.Trace.snapshot()
+            aiNow = runCatching { br.com.luismedia.legendas.ai.WhisperLib.status() }.getOrDefault("")
+            kotlinx.coroutines.delay(500)
+            tick++
+        }
+    }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val toastCtx = androidx.compose.ui.platform.LocalContext.current
+    val copyReport = {
+        clipboard.setText(androidx.compose.ui.text.AnnotatedString(br.com.luismedia.legendas.ai.Trace.report()))
+        android.widget.Toast.makeText(toastCtx, "Relatório copiado. Cole na conversa.", android.widget.Toast.LENGTH_LONG).show()
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(40.dp))
         if (proc.error != null) {
             Text("Não deu certo", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(proc.error ?: "", color = Color(0xFFF87171))
             Spacer(Modifier.height(20.dp))
-            Button(onClick = { vm.go(Screen.Setup) }) { Text("Voltar") }
+            Button(onClick = copyReport) { Text("Copiar relatório") }
+            TextButton(onClick = { vm.go(Screen.Setup) }) { Text("Voltar") }
+            TraceBox(trace)
             return@Column
         }
         Text("${(proc.progress * 100).toInt()}%", fontSize = 44.sp, fontWeight = FontWeight.ExtraBold, color = Accent)
@@ -155,8 +176,25 @@ fun ProcessingScreen(vm: AppViewModel) {
         Text("Mantenha o app aberto. A IA está rodando no seu celular.",
             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         Spacer(Modifier.height(24.dp))
-        TextButton(onClick = { vm.cancelProcessing() }) { Text("Cancelar") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { vm.cancelProcessing() }) { Text("Cancelar") }
+            TextButton(onClick = copyReport) { Text("Copiar relatório") }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("v${vm.appVersion()} · tela ${tick / 2} s · IA: $aiNow", fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TraceBox(trace)
     }
+}
+
+@Composable
+private fun TraceBox(trace: List<String>) {
+    if (trace.isEmpty()) return
+    Spacer(Modifier.height(8.dp))
+    Text(trace.takeLast(10).joinToString("\n"), fontSize = 10.sp, lineHeight = 13.sp,
+        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().background(Color(0x22FFFFFF), RoundedCornerShape(8.dp)).padding(10.dp))
 }
 
 @Composable
